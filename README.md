@@ -19,8 +19,8 @@
 
 - 账号密码登录，密码以 BCrypt 哈希存储，登录成功签发 JWT（默认有效期 120 分钟）
 - 统一鉴权拦截器：除 `/api/auth/**` 外的 `/api/**` 接口都需要请求头 `Authorization: Bearer <token>`
-- 笔记分页列表（支持标题关键字模糊搜索、按创建时间倒序）
-- 笔记详情 / 新增 / 修改 / 删除
+- 笔记分页列表（支持标题关键字模糊搜索、按创建时间倒序），**只返回当前登录用户自己的笔记**
+- 笔记详情 / 新增 / 修改 / 删除，并校验归属：`userId` 一律从 token 解析（忽略前端传参），查看/修改/删除他人笔记返回 403
 - 统一返回结构 `{code, message, data}` 与全局异常处理
 - Swagger 在线接口文档
 
@@ -37,6 +37,7 @@
 | 200 | 成功 |
 | 400 | 参数校验失败 / 业务参数不合法 / 请求体不是合法 JSON |
 | 401 | 未登录、token 无效或过期、用户名或密码错误 |
+| 403 | 无权操作该笔记（笔记不属于当前登录用户） |
 | 404 | 笔记不存在 |
 | 500 | 服务器内部错误（详情见日志） |
 
@@ -46,11 +47,11 @@
 | --- | --- | --- | --- | --- |
 | GET | `/hello` | 否 | — | 连通性测试，返回 `Hello Spring Boot` |
 | POST | `/api/auth/login` | 否 | 请求体 `{"username","password"}` | 登录，返回 `token`、`userId`、`username`、`nickname` |
-| GET | `/api/notes` | 是 | 查询参数 `page`（默认 1）、`size`（默认 10，范围 1~50）、`keyword`（可选） | 分页查询笔记，返回 `{total, page, size, records}` |
-| GET | `/api/notes/{id}` | 是 | 路径参数 `id` | 查询笔记详情 |
-| POST | `/api/notes` | 是 | 请求体 `{"userId","title","content"}`，`title` 必填 | 新增笔记，返回带自增 `id` 的完整记录 |
-| PUT | `/api/notes/{id}` | 是 | 请求体 `{"title","content"}` | 修改笔记的标题和内容 |
-| DELETE | `/api/notes/{id}` | 是 | 路径参数 `id` | 删除笔记 |
+| GET | `/api/notes` | 是 | 查询参数 `page`（默认 1）、`size`（默认 10，范围 1~50）、`keyword`（可选） | 分页查询**自己的**笔记，返回 `{total, page, size, records}` |
+| GET | `/api/notes/{id}` | 是 | 路径参数 `id` | 查询笔记详情（只能查自己的，否则 403） |
+| POST | `/api/notes` | 是 | 请求体 `{"title","content"}`，`title` 必填；**不需要传 `userId`**（从 token 取，传了也会被忽略） | 新增笔记，返回带自增 `id` 的完整记录 |
+| PUT | `/api/notes/{id}` | 是 | 请求体 `{"title","content"}` | 修改笔记的标题和内容（只能改自己的，否则 403） |
+| DELETE | `/api/notes/{id}` | 是 | 路径参数 `id` | 删除笔记（只能删自己的，否则 403） |
 | GET | `/swagger-ui/index.html` | 否 | — | Swagger 在线接口文档（`/v3/api-docs` 为 OpenAPI JSON） |
 
 ### 调用示例
@@ -64,6 +65,13 @@ curl -s -X POST http://localhost:8080/api/auth/login \
 # 2. 带 token 分页查询（把 <token> 换成上一步返回的 token）
 curl -s "http://localhost:8080/api/notes?page=1&size=10&keyword=Java" \
   -H "Authorization: Bearer <token>"
+
+# 3. 带 token 新增笔记（不需要传 userId，服务端从 token 里取）
+curl -s -X POST http://localhost:8080/api/notes \
+  -H "Content-Type: application/json" -H "Authorization: Bearer <token>" \
+  --data-binary @- <<'EOF'
+{"title":"新笔记","content":"内容"}
+EOF
 ```
 
 ## 数据库设计
@@ -94,11 +102,12 @@ CREATE TABLE `note` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-演示数据（演示账号 `demo` / `123456`，密码存的是 BCrypt 哈希）：
+演示数据（两个演示账号 `demo`、`demo2`，密码都是 `123456`，密码存的是 BCrypt 哈希；`demo` 有 3 条笔记，`demo2` 没有笔记，用来演示数据隔离）：
 
 ```sql
 INSERT INTO `user` (`username`, `password`, `nickname`) VALUES
-('demo', '$2a$10$d/yXK7g5fDeN.aRhkv5Q6uD3SukqT5l35xSOBV8ZdwFO7xiAHfDPG', '演示用户');
+('demo',  '$2a$10$d/yXK7g5fDeN.aRhkv5Q6uD3SukqT5l35xSOBV8ZdwFO7xiAHfDPG', '演示用户'),
+('demo2', '$2a$10$d/yXK7g5fDeN.aRhkv5Q6uD3SukqT5l35xSOBV8ZdwFO7xiAHfDPG', '演示用户2');
 
 INSERT INTO `note` (`user_id`, `title`, `content`) VALUES
 (1, 'Java 入门', '变量和注释'),
@@ -138,7 +147,7 @@ INSERT INTO `note` (`user_id`, `title`, `content`) VALUES
 | 脚本 | 用例数 | 覆盖内容 |
 | --- | --- | --- |
 | `auth-test.sh` | 5 步 | 密码错误 401、空密码 400、正确登录 200、带 token 访问 200、不带 token 401 |
-| `api-test.sh` | 15 步 | 分页（第 1/2 页、size 兜底 50）、关键字搜索、新增、空标题 400、详情、修改、不存在 404、删除、删除后 404、无 token 401、伪造 token 401 |
+| `api-test.sh` | 22 步 | 分页（第 1/2 页、size 兜底 50）、关键字搜索、新增时传 `userId=999` 被忽略（归属 token 用户）、空标题 400、详情、修改、不存在 404、**越权 403（demo2 查/改/删 demo 的笔记）**、列表数据隔离（demo2 只看到自己的）、demo2 新增（userId 来自 token）、各自删除自己的笔记、无 token 401、伪造 token 401 |
 
 脚本中带中文的请求体通过 heredoc 从标准输入传给 curl（`--data-binary @-`），避免新版 Git Bash 自带的 curl 把命令行参数里的中文转成 GBK 导致服务端 JSON 解析失败。
 
@@ -148,7 +157,7 @@ INSERT INTO `note` (`user_id`, `title`, `content`) VALUES
 note-server/
 ├── pom.xml
 ├── mvnw / mvnw.cmd / .mvn/            # Maven Wrapper
-├── api-test.sh                        # 笔记 CRUD + 鉴权测试脚本（15 步）
+├── api-test.sh                        # 笔记 CRUD + 鉴权 + 越权测试脚本（22 步）
 ├── auth-test.sh                       # 登录认证测试脚本（5 步）
 └── src/main/
     ├── java/com/example/note_server/
@@ -167,7 +176,6 @@ note-server/
 
 ## 后续计划
 
-- 新增笔记时 `userId` 改为从 token 中获取，不再由前端传入
-- 修改 / 删除笔记时校验归属，只允许操作自己的笔记
 - 注册接口、刷新 token
 - 接入前端（Vue3 网页端、微信小程序端）
+- 笔记标签 / 收藏等扩展字段
