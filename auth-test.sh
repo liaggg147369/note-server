@@ -20,9 +20,13 @@ token=$(echo "$resp" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
 echo "--> token 长度 = ${#token}"
 
 echo
-echo "=== 4. 带 token 访问笔记列表（应返回 code=200 和 3 条笔记） ==="
+echo "=== 4. 带 token 访问笔记列表（应返回 code=200 和 4 条笔记） ==="
 curl -s "$BASE/api/notes" -H "Authorization: Bearer $token"; echo
 
 echo
-echo "=== 5. 不带 token 访问笔记列表（做完 T7-B 拦截器后，这里应变成 code=401） ==="
+echo "=== 5. 不带 token 访问笔记列表（应返回 code=401） ==="
 curl -s "$BASE/api/notes"; echo
+
+echo
+echo "=== 6. 微信登录空 code（应返回 code=400，code 不能为空） ==="
+curl -s -X POST "$BASE/api/auth/wx-login" -H "$CT" -d '{}'; echo

@@ -17,5 +17,7 @@ public class User {
     @JsonIgnore
     private String password;
     private String nickname;
+    @JsonIgnore
+    private String openid;
     private LocalDateTime createdAt;
 }

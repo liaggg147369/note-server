@@ -19,6 +19,12 @@ jwt:
   # token 有效期（分钟）
   expire-minutes: 120
 
+# 微信小程序登录：AppID / AppSecret 只放后端环境变量，绝不写进小程序前端
+wx:
+  app-id: ${WX_APP_ID:}
+  app-secret: ${WX_APP_SECRET:}
+  jscode2session-url: https://api.weixin.qq.com/sns/jscode2session
+
 # 把控制台日志同时写一份到项目根目录的 logs/note-server.log，出问题时有据可查（重启后生效）
 logging:
   file:

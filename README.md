@@ -46,7 +46,8 @@
 | 方法 | 路径 | 鉴权 | 参数 | 说明 |
 | --- | --- | --- | --- | --- |
 | GET | `/hello` | 否 | — | 连通性测试，返回 `Hello Spring Boot` |
-| POST | `/api/auth/login` | 否 | 请求体 `{"username","password"}` | 登录，返回 `token`、`userId`、`username`、`nickname` |
+| POST | `/api/auth/login` | 否 | 请求体 `{"username","password"}` | 账号密码登录，返回 `token`、`userId`、`username`、`nickname` |
+| POST | `/api/auth/wx-login` | 否 | 请求体 `{"code"}`，来自小程序 `wx.login()` | 微信小程序登录：code 换 openid，首次自动注册并签发 JWT |
 | GET | `/api/notes` | 是 | 查询参数 `page`（默认 1）、`size`（默认 10，范围 1~50）、`keyword`（可选） | 分页查询**自己的**笔记，返回 `{total, page, size, records}` |
 | GET | `/api/notes/{id}` | 是 | 路径参数 `id` | 查询笔记详情（只能查自己的，否则 403） |
 | POST | `/api/notes` | 是 | 请求体 `{"title","content"}`，`title` 必填；**不需要传 `userId`**（从 token 取，传了也会被忽略） | 新增笔记，返回带自增 `id` 的完整记录 |
@@ -86,9 +87,11 @@ CREATE TABLE `user` (
   `username`   varchar(50) NOT NULL,
   `password`   varchar(100) NOT NULL COMMENT 'BCrypt 哈希，不存明文',
   `nickname`   varchar(50) DEFAULT NULL,
+  `openid`     varchar(100) DEFAULT NULL COMMENT '微信 openid，微信登录用户自动写入',
   `created_at` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `username` (`username`)
+  UNIQUE KEY `username` (`username`),
+  UNIQUE KEY `uk_openid` (`openid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `note` (
@@ -128,9 +131,12 @@ INSERT INTO `note` (`user_id`, `title`, `content`) VALUES
 ### 启动步骤
 
 1. 在 MySQL 中执行上面的建库、建表、演示数据 SQL。
-2. 设置数据库密码环境变量 `DB_PASSWORD`（不要写进配置文件），并修改 `src/main/resources/application.yaml` 里的数据库账号（`spring.datasource.username`），以及按需修改 `jwt.secret`：
-   - IDEA：右上角运行配置下拉框 → 编辑配置 → 选中 `NoteServerApplication` → **环境变量** 填 `DB_PASSWORD=你的数据库密码`；
-   - 命令行：`DB_PASSWORD=你的数据库密码 ./mvnw spring-boot:run`（Git Bash）。
+2. 设置环境变量（不要写进配置文件），并按需修改 `src/main/resources/application.yaml` 里的数据库账号（`spring.datasource.username`）与 `jwt.secret`：
+   - `DB_PASSWORD`：MySQL 密码，必填。
+   - `WX_APP_ID` / `WX_APP_SECRET`：微信小程序测试号（或正式小程序）的 AppID 与 AppSecret，只在做「微信一键登录」时需要；AppSecret 只放后端，绝不能写进小程序前端。
+   - IDEA：右上角运行配置下拉框 → 编辑配置 → 选中 `NoteServerApplication` → **环境变量** 填 `DB_PASSWORD=你的数据库密码`（需要微信登录时再加 `WX_APP_ID=...;WX_APP_SECRET=...`）；
+   - 命令行：`DB_PASSWORD=你的数据库密码 WX_APP_ID=... WX_APP_SECRET=... ./mvnw spring-boot:run`（Git Bash）。
+   - 已建好旧表的项目，只需执行一次：`ALTER TABLE \`user\` ADD COLUMN \`openid\` varchar(100) DEFAULT NULL AFTER nickname, ADD UNIQUE KEY \`uk_openid\` (\`openid\`);`
 3. 启动应用（二选一）：
    - 用 IDEA 打开项目，运行 `NoteServerApplication`；
    - 命令行执行 `./mvnw spring-boot:run`（Windows 用 `mvnw.cmd spring-boot:run`）。
@@ -146,7 +152,7 @@ INSERT INTO `note` (`user_id`, `title`, `content`) VALUES
 
 | 脚本 | 用例数 | 覆盖内容 |
 | --- | --- | --- |
-| `auth-test.sh` | 5 步 | 密码错误 401、空密码 400、正确登录 200、带 token 访问 200、不带 token 401 |
+| `auth-test.sh` | 6 步 | 密码错误 401、空密码 400、正确登录 200、带 token 访问 200、不带 token 401、微信登录空 code 400 |
 | `api-test.sh` | 22 步 | 分页（第 1/2 页、size 兜底 50）、关键字搜索、新增时传 `userId=999` 被忽略（归属 token 用户）、空标题 400、详情、修改、不存在 404、**越权 403（demo2 查/改/删 demo 的笔记）**、列表数据隔离（demo2 只看到自己的）、demo2 新增（userId 来自 token）、各自删除自己的笔记、无 token 401、伪造 token 401 |
 
 脚本中带中文的请求体通过 heredoc 从标准输入传给 curl（`--data-binary @-`），避免新版 Git Bash 自带的 curl 把命令行参数里的中文转成 GBK 导致服务端 JSON 解析失败。
@@ -158,18 +164,18 @@ note-server/
 ├── pom.xml
 ├── mvnw / mvnw.cmd / .mvn/            # Maven Wrapper
 ├── api-test.sh                        # 笔记 CRUD + 鉴权 + 越权测试脚本（22 步）
-├── auth-test.sh                       # 登录认证测试脚本（5 步）
+├── auth-test.sh                       # 登录认证测试脚本（6 步）
 └── src/main/
     ├── java/com/example/note_server/
     │   ├── NoteServerApplication.java
     │   ├── common/                    # Result 统一返回、BusinessException、GlobalExceptionHandler
     │   ├── config/                    # WebConfig（拦截器注册）、OpenApiConfig、MybatisPlusConfig（分页插件）
     │   ├── controller/                # HelloController、AuthController、NoteController
-    │   ├── dto/                       # LoginRequest、LoginResponse、PageResult
+    │   ├── dto/                       # LoginRequest、WxLoginRequest、LoginResponse、PageResult
     │   ├── entity/                    # Note、User
     │   ├── interceptor/               # AuthInterceptor（校验 Bearer token）
     │   ├── mapper/                    # NoteMapper、UserMapper（MyBatis-Plus BaseMapper）
-    │   ├── service/                   # NoteService、AuthService
+    │   ├── service/                   # NoteService、AuthService、WxAuthService（微信 code 换 openid）
     │   └── util/                      # JwtUtil
     └── resources/application.yaml     # 端口、数据源、MyBatis-Plus、JWT 配置
 ```
@@ -177,5 +183,5 @@ note-server/
 ## 后续计划
 
 - 注册接口、刷新 token
-- 接入前端（Vue3 网页端、微信小程序端）
+- 微信登录绑定已有账号、获取微信昵称头像（需用户授权）
 - 笔记标签 / 收藏等扩展字段
